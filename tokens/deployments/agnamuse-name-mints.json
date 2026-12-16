@@ -57,6 +57,17 @@
       "mintTx": "0xe95e9cb2f0ca451ae6f793ec3b2f4032638730b2740086b2de3daf0677d57fa6",
       "setPrimaryTx": "0x49f5e98ad9a50a64dae02365303393318172f160bdcabd84c8224d9cc99c14fa",
       "verified": true
+    },
+    "DogeOS": {
+      "chain": "DogeOS Chikyu Testnet",
+      "chainId": 6281971,
+      "nft": "0xA69000506Aefc50Afc8F37fC8786c65CcA663075",
+      "tokenId": "1",
+      "name": "agnamuse",
+      "primaryName": "agnamuse",
+      "mintTx": "0x8e81bd7382b3cdeb44018f47d7d335afeae5bbb4c80a19a9c19dbaee048e8d0a",
+      "setPrimaryTx": "0x3441b7918472ca9619f6a10a7977a99ff9cca84da9ddba824d6a6cb823daa6c6",
+      "verified": true
     }
   }
 }

@@ -115,6 +115,22 @@
       "v4PoolManager": "0x38893923391A77185392Ff7986EC2f78A28D3AE4",
       "v4PositionManager": "0xe9f116220486AB52b8D245aF3C19de5C025Adea8",
       "v4UniversalRouter": "0x2aa1c1ECDfB3b41fafEb0505BCE3ee32b5F7bbd0"
+    },
+    "6281971": {
+      "agentWallet": null,
+      "default": false,
+      "deployable": true,
+      "deployer": "burner only (agent wallet does not exist on this chain)",
+      "explorer": "https://blockscout.testnet.dogeos.com",
+      "gasBalances": "burner 42.069 test DOGE (official faucet claim 2026-12-17 ~00:35 GMT+7, tx 0x8ea61254613a8d9e6e4950142e5cd31acca78b202aba3d88dad6584d436efff6, verified via RPC); agent 0",
+      "gasFunded": true,
+      "gasToken": "DOGE",
+      "name": "dogeos-chikyu-testnet",
+      "notes": "DogeOS Chikyu testnet, chain 6281971, added 2026-12-17 at agnarez's word (DogeOS testnet farming/build kept; Daejin skipped). Official faucet https://faucet.testnet.dogeos.com/ (42.069 DOGE/24h, reCAPTCHA enforced server-side via POST https://faucet-api.testnet.dogeos.com/ {walletAddress, recaptchaResponse, token}). No verified DEX router on DogeOS yet — deploy with router empty (0x0); tax + burn work, buyback/LP via setRouter() once a verified router exists. 10% agent allocation STAYS with burner (no agent wallet on this chain).",
+      "quoteSymbol": "DOGE",
+      "quoteToken": "",
+      "router": "",
+      "rpc": "https://rpc.testnet.dogeos.com/"
     }
   },
   "token": {
