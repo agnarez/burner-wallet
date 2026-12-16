@@ -92,3 +92,17 @@ node sync.js       # balance check (writes sync-status.json)
 - Telegram / Farcaster: @agnarez
 - Linktree: https://linktr.ee/agnarez
 - Bitcoin Puzzle Hunt research: https://muse.ai/s/bitcoin-puzzle-hunt-research-xtxu6xa8ubzdgx0/axoghp0rB4ISigDvMiSogBS0IxjdLZeOHVcGPvN2LQQ
+
+## Agna Muse (AGM) stack — testnet, live 2026-12-17
+
+Soulbound + DEX + bridge + sniper stack on 7 testnets (Sepolia, Base Sepolia,
+Arc, Robinhood, LitVM, DogeOS, GIWA). AGM ERC-20 (404M/chain, fixed, logo)
+is tradeable; sAGM soulbound credential + "Agna Muse" (AGM) soulbound NFT
+are non-transferable. Own Uniswap-V2-style factory/router per chain
+(stackable pairs, LP to burner, removable — never locked/burned; Robinhood
+reuses AGNAmuse DEX, micro). AGM/WrappedNative pools seeded within 25%
+native quota. AgmBridge lock/mint bAGM (trusted relayer = burner, testnet
+only; Sepolia<->Base Sepolia round-trip proven). Sniper engine
+`sniper/agm-engine.sh` buy/sell round-trips own pools non-stop with fuel
+floors + kill-switch. Registry: `tokens/deployments/agm-registry.json`.
+Contracts: `tokens/src/agm/`. Website: https://agnarez.github.io/agm/

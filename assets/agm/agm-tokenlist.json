@@ -1,0 +1,192 @@
+{
+  "name": "Agna Muse (AGM) Testnet Token List",
+  "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+  "keywords": [
+    "agm",
+    "agnamuse",
+    "testnet"
+  ],
+  "timestamp": "2026-12-17T01:55:00+07:00",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "tokens": [
+    {
+      "chainId": 11155111,
+      "address": "0xd8E82f67111446303C3F01a8A62150AeC8BA0b8d",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "sepolia",
+        "pair": "0xa879562651F40738992f88b8f3D90C441237d738",
+        "dexRouter": "0x36841Cd991323bB790e2a85a0bcee5bE6c720721"
+      }
+    },
+    {
+      "chainId": 11155111,
+      "address": "0xe7D743DFbaD034653De5FF8c794B89202a4f25F1",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "sepolia",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 84532,
+      "address": "0xD4ad9AEe0E21f6E638a4B5309D624bAA202fc887",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "base-sepolia",
+        "pair": "0x9C7529700E46142c00587b852C5a120026a4AB6b",
+        "dexRouter": "0xF6e0A3E443D6516eB3e0531E371E2Db547902535"
+      }
+    },
+    {
+      "chainId": 84532,
+      "address": "0x351CFAa51BC04482ECe1b8Dd67402E60cA84b670",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "base-sepolia",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 5042002,
+      "address": "0xc114D1bD17bB70655256615F7Be0E0B8bcF3C107",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "arc-testnet",
+        "pair": "0x83bBB74C9c9DBa5404931b1999Fdf91644AcB296",
+        "dexRouter": "0x268658393b2a79e34D5e64ae515C75Ff17CfC507"
+      }
+    },
+    {
+      "chainId": 5042002,
+      "address": "0x715d2BbB6Fdf9ceFc97D562FF39BD9ad8bC99f8b",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "arc-testnet",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 4441,
+      "address": "0xAA8f15148Cf4868D80897F2b4a6792372A3Ef274",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "litvm-testnet",
+        "pair": "0x8dB8E10B1A699f9f271B6b59C5D4464F1C9c66aD",
+        "dexRouter": "0xC41dC6Be5492c01633CCbc447911886456Ea1cc2"
+      }
+    },
+    {
+      "chainId": 4441,
+      "address": "0xeB6F0CF18Cf0e7e7E44bA96E169e86f003448173",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "litvm-testnet",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 6281971,
+      "address": "0x774eF4Bf6E350A80ae86972c09f2f493e0F1Bfa6",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "dogeos-testnet",
+        "pair": "0xa49ead1f114b1281B6B2A665A65200EbdB6E6154",
+        "dexRouter": "0x2A45D8c85020d429c11AF4d6D5A98fdDf69ce4bA"
+      }
+    },
+    {
+      "chainId": 6281971,
+      "address": "0x597c754bc605adA08E43E318956Abda35CbF30E0",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "dogeos-testnet",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 91342,
+      "address": "0x5923e3B758c1029830beE4731Cce2C9da94D70ed",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "giwa-sepolia",
+        "pair": "0xF04Ae9C6eFe0321968f6AdC6b45a2deC73503289",
+        "dexRouter": "0x774eF4Bf6E350A80ae86972c09f2f493e0F1Bfa6"
+      }
+    },
+    {
+      "chainId": 91342,
+      "address": "0x4AcDbaeE32c928A782056EF0b7bA58FE06ffCbce",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "giwa-sepolia",
+        "bridge": true
+      }
+    },
+    {
+      "chainId": 46630,
+      "address": "0x7BcBC7eC4E816FaA26a65c3144D8f2746352C20e",
+      "name": "Agna Muse",
+      "symbol": "AGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "robinhood-testnet",
+        "pair": "0xc7a87f7f9EA2E1d791c73abe474CEE27fa676e3B",
+        "dexRouter": "0x4524D50c3fa8aeA4f44db5EA1e02753cB0A8ac58"
+      }
+    },
+    {
+      "chainId": 46630,
+      "address": "0xE03A093b396fc038346A9E3b76D2a4A4085358eB",
+      "name": "Bridged Agna Muse",
+      "symbol": "bAGM",
+      "decimals": 18,
+      "logoURI": "https://raw.githubusercontent.com/agnarez/burner-wallet/main/assets/agna-logo.png",
+      "extensions": {
+        "chain": "robinhood-testnet",
+        "bridge": true
+      }
+    }
+  ]
+}
