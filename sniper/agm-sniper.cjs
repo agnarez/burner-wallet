@@ -43,6 +43,13 @@ const KILL_FILE = path.join(HIDDEN, "agm-sniper-KILL");
 const STATE_FILE = path.join(HIDDEN, "agm-sniper-state.json");
 const HEARTBEAT_FILE = path.join(HIDDEN, "agm-sniper-heartbeat.json");
 const BURNER = "0x6F311641923246e7f4fE2F1F679c75f4DE107621";
+// Explicit generous gas limits (unused gas is refunded; per-chain gas-price
+// caps still bound cost). Auto-estimates proved too tight on Sepolia: sell
+// txs reverted using ~99% of the estimated limit (e.g. 248,254/250,996 on
+// 0x6e9c34ab…b0d4) while a successful sell used 155,097 — the estimate
+// varies with state, so never trade on a bare estimate again.
+const GAS_APPROVE = 300000n;
+const GAS_SWAP = 600000n;
 
 // Chain RPC map + defaults. Registry values (fuelFloor, addresses, quota)
 // override defaults; defaults only cover chains not yet in the registry.
@@ -212,6 +219,21 @@ async function rpcRead(label, fn) {
       delay *= 2;
     }
   }
+}
+
+// Balance delta after a confirmed tx. Some RPCs (GIWA observed 2026-12-17:
+// buy tx 0x4d55a705… status 1, 178,247.95 AGM Transfer pair->burner in the
+// receipt, yet balanceOf right after still returned the pre-buy balance)
+// serve stale state reads briefly after the receipt. Poll up to ~16s for a
+// positive delta before believing a zero; a genuine zero still returns 0.
+async function pollDelta(label, readFn, before, extra = 0n) {
+  let delta = (await rpcRead(label, readFn)) - before + extra;
+  for (let i = 0; delta <= 0n && i < 8; i++) {
+    await sleep(2000);
+    delta = (await rpcRead(label + " poll" + (i + 1), readFn)) - before + extra;
+    if (delta > 0n) console.log(" ", label, "stale read resolved after", (i + 1) * 2, "s poll");
+  }
+  return delta;
 }
 
 // Send one tx: fresh pending nonce, await receipt, never resend.
@@ -392,16 +414,16 @@ async function runChain(key, args, state) {
     if (cfg.tokenQuote) {
       const allowance = await rpcRead(key + " quoteAllowance", () => quoteToken.allowance(BURNER, c.dexRouter));
       if (allowance < trade) {
-        const rc = await sendTx(provider, key + " quoteApprove", (n) => quoteW.approve(c.dexRouter, trade, { nonce: n }));
+        const rc = await sendTx(provider, key + " quoteApprove", (n) => quoteW.approve(c.dexRouter, trade, { nonce: n, gasLimit: GAS_APPROVE }));
         cs.lastTx = rc.hash; saveState(state);
       }
     }
     const agmBefore = await rpcRead(key + " agmBefore", () => agm.balanceOf(BURNER));
     const buyRc = cfg.tokenQuote
-      ? await sendTx(provider, key + " buy", (n) => routerW.swapExactTokensForTokens(trade, buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n }))
-      : await sendTx(provider, key + " buy", (n) => routerW.swapExactETHForTokens(buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n, value: trade }));
+      ? await sendTx(provider, key + " buy", (n) => routerW.swapExactTokensForTokens(trade, buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n, gasLimit: GAS_SWAP }))
+      : await sendTx(provider, key + " buy", (n) => routerW.swapExactETHForTokens(buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n, value: trade, gasLimit: GAS_SWAP }));
     cs.lastTx = buyRc.hash;
-    const bought = (await rpcRead(key + " agmAfterBuy", () => agm.balanceOf(BURNER))) - agmBefore;
+    const bought = await pollDelta(key + " agmAfterBuy", () => agm.balanceOf(BURNER), agmBefore);
     if (bought <= 0n) throw new Error(key + " buy " + buyRc.hash + " received 0 AGM");
     // Checkpoint float immediately after buy, so a crash before the sell
     // still counts the spent native against the quota float.
@@ -417,22 +439,22 @@ async function runChain(key, args, state) {
     const sellMinOut = sellQuote2[1] * 90n / 100n;
     const agmAllowance = await rpcRead(key + " agmAllowance", () => agm.allowance(BURNER, c.dexRouter));
     if (agmAllowance < sellAmt) {
-      const rc = await sendTx(provider, key + " agmApprove", (n) => agmW.approve(c.dexRouter, sellAmt, { nonce: n }));
+      const rc = await sendTx(provider, key + " agmApprove", (n) => agmW.approve(c.dexRouter, sellAmt, { nonce: n, gasLimit: GAS_APPROVE }));
       cs.lastTx = rc.hash; saveState(state);
     }
     let sellProceeds;
     if (cfg.tokenQuote) {
       const qBefore = await rpcRead(key + " quoteBeforeSell", () => quoteToken.balanceOf(BURNER));
-      const rc = await sendTx(provider, key + " sell", (n) => routerW.swapExactTokensForTokens(sellAmt, sellMinOut, [c.agm, wrapped], BURNER, deadline, { nonce: n }));
+      const rc = await sendTx(provider, key + " sell", (n) => routerW.swapExactTokensForTokens(sellAmt, sellMinOut, [c.agm, wrapped], BURNER, deadline, { nonce: n, gasLimit: GAS_SWAP }));
       cs.lastTx = rc.hash;
-      sellProceeds = (await rpcRead(key + " quoteAfterSell", () => quoteToken.balanceOf(BURNER))) - qBefore;
+      sellProceeds = await pollDelta(key + " quoteAfterSell", () => quoteToken.balanceOf(BURNER), qBefore);
     } else {
       const balBefore = await rpcRead(key + " balBeforeSell", () => provider.getBalance(BURNER));
-      const rc = await sendTx(provider, key + " sell", (n) => routerW.swapExactTokensForETH(sellAmt, sellMinOut, [c.agm, wrapped], BURNER, deadline, { nonce: n }));
+      const rc = await sendTx(provider, key + " sell", (n) => routerW.swapExactTokensForETH(sellAmt, sellMinOut, [c.agm, wrapped], BURNER, deadline, { nonce: n, gasLimit: GAS_SWAP }));
       cs.lastTx = rc.hash;
-      const balAfter = await rpcRead(key + " balAfterSell", () => provider.getBalance(BURNER));
       const gasCost = rc.gasUsed * (rc.gasPrice ?? 0n);
-      sellProceeds = (balAfter - balBefore) + gasCost; // exact proceeds, gas added back
+      // exact proceeds, gas added back (pollDelta guards stale balance reads)
+      sellProceeds = await pollDelta(key + " balAfterSell", () => provider.getBalance(BURNER), balBefore, gasCost);
     }
     if (sellProceeds < 0n) sellProceeds = 0n;
     cs.floatNative = (BigInt(cs.floatNative) - sellProceeds).toString();

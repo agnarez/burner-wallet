@@ -349,25 +349,49 @@
     }
   },
   "bridgeTest": {
-    "amount": "1000.0",
-    "amountWei": "1000000000000000000000",
+    "amount": "100.0",
+    "amountWei": "100000000000000000000",
     "fromChain": "sepolia",
     "toChain": "base-sepolia",
     "fromChainId": 11155111,
     "toChainId": 84532,
     "recipient": "0x6F311641923246e7f4fE2F1F679c75f4DE107621",
-    "lockNonce": "0",
-    "burnNonce": "0",
+    "lockNonce": "1",
+    "burnNonce": "1",
     "hashes": {
-      "approve": "0x3aa78a1cdcc788b0a20f10dc8e660fd3da0f5ec9037a0f5df1c7f58d009eff26",
-      "lock": "0x48195bc4b043ae99af52827368fac98568a27edbc12867c9ebbc9f9eaf55ccb6",
-      "mint": "0x2581cdcc0cddb1a869db3b504ae1447df5b3da8acac68a1c51d53b5e2fab34e0",
-      "burn": "0xac2a48d34bd0f7eed26cea19e9f02df64d4d4f2be64657656b74c91f1c0d51fd",
-      "unlock": "0xadcb0771cbde8ee95fa89ab385232f6a5c9dcec7ae3bf30ec72a98510f750cfa"
+      "approve": "0xbfab4a9b576278ffc7a8747402144f43ec86eb0d6576aa5c60010647817c58e4",
+      "lock": "0xcf863694c07da8556723daa3019f827e56fbc61b0256a90e365e8cb50c12e4c3",
+      "mint": "0xf7bc2a9a7f4a70027cbdaa19248241a89eed417e978d845f2ba3b857463ceb31",
+      "burn": "0x30c49d2c315f2e262facde0d443f638539af493dc114a95dfa401de8b939e962",
+      "unlock": "0xdcbd0a88cb105182d989275f8b67a6dc2a458d88f730224a39fb8261081d7eef"
     },
     "status": "completed",
-    "startedAt": "2026-12-16T18:55:32.411Z",
-    "updatedAt": "2026-12-16T18:56:12.319Z",
-    "completedAt": "2026-12-16T18:56:12.319Z"
-  }
+    "startedAt": "2026-12-17T03:00:08.099Z",
+    "updatedAt": "2026-12-17T03:01:01.215Z",
+    "completedAt": "2026-12-17T03:01:01.215Z"
+  },
+  "bridgeTestHistory": [
+    {
+      "amount": "1000.0",
+      "amountWei": "1000000000000000000000",
+      "fromChain": "sepolia",
+      "toChain": "base-sepolia",
+      "fromChainId": 11155111,
+      "toChainId": 84532,
+      "recipient": "0x6F311641923246e7f4fE2F1F679c75f4DE107621",
+      "lockNonce": "0",
+      "burnNonce": "0",
+      "hashes": {
+        "approve": "0x3aa78a1cdcc788b0a20f10dc8e660fd3da0f5ec9037a0f5df1c7f58d009eff26",
+        "lock": "0x48195bc4b043ae99af52827368fac98568a27edbc12867c9ebbc9f9eaf55ccb6",
+        "mint": "0x2581cdcc0cddb1a869db3b504ae1447df5b3da8acac68a1c51d53b5e2fab34e0",
+        "burn": "0xac2a48d34bd0f7eed26cea19e9f02df64d4d4f2be64657656b74c91f1c0d51fd",
+        "unlock": "0xadcb0771cbde8ee95fa89ab385232f6a5c9dcec7ae3bf30ec72a98510f750cfa"
+      },
+      "status": "completed",
+      "startedAt": "2026-12-16T18:55:32.411Z",
+      "updatedAt": "2026-12-16T18:56:12.319Z",
+      "completedAt": "2026-12-16T18:56:12.319Z"
+    }
+  ]
 }
