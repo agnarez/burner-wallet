@@ -106,3 +106,7 @@ only; Sepolia<->Base Sepolia round-trip proven). Sniper engine
 `sniper/agm-engine.sh` buy/sell round-trips own pools non-stop with fuel
 floors + kill-switch. Registry: `tokens/deployments/agm-registry.json`.
 Contracts: `tokens/src/agm/`. Website: https://agnarez.github.io/agm/
+
+---
+
+🦋 Join Muse: [muse.ai](https://muse.ai) — referral code `7419ZF`
