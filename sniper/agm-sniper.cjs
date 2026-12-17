@@ -8,8 +8,28 @@
 //
 // Trade size: 0.05% of the pool's native/quote reserve, capped so cumulative
 // net float (sum of buyIn - sellOut, checkpointed in state) never exceeds
-// registry quota25 - lpSeed. Chain pauses when native balance <= fuelFloor,
+// the live float cap. Chain pauses when native balance <= fuelFloor,
 // when gas price exceeds the per-chain cap, or when the float cap is hit.
+//
+// ADAPTIVE QUOTA (2026-12-18, agnarez: "Always Adapt"): the 25% quota rule
+// itself NEVER changes, but it is computed live instead of from the static
+// deploy-time registry numbers:
+//   totalNative = wallet native/quote balance + pool native reserve (seed)
+//   quota25     = 25% of totalNative        (seed + float <= quota25)
+//   targetSeed  = 65% of quota25            (35% left as float headroom)
+//   floatCap    = quota25 - current seed reserve
+// Once per pass (round 1), if the seed reserve is >15% below targetSeed
+// (balance grew, e.g. a faucet drip), liquidity is topped up toward target:
+// add = min(target-seed, quota-seed-floatUsed, 95% of wallet-above-floor,
+// AGM-inventory limit). The AGM limit binds in practice: adding liquidity
+// needs AGM proportional to the reserve ratio, and the burner holds only
+// the unseeded remainder, so at most 90% of its AGM balance is committed
+// per top-up. Top-ups require add >= 5% of reserve and observe a 6h
+// per-chain cooldown (state lastAdaptAt) so inventory is not drained in
+// small bites; net-buy AGM accumulation rebuilds inventory between top-ups.
+// If balance shrinks, liquidity is NEVER removed automatically: top-ups
+// simply stop and the float cap shrinks (pausing trading if floatUsed
+// already exceeds it). Registry quota25/lpSeed are now historical only.
 //
 // Safety:
 //   - Kill-switch: if ~/workspace/goals/burner-wallet/hidden_files/
@@ -50,6 +70,13 @@ const BURNER = "0x6F311641923246e7f4fE2F1F679c75f4DE107621";
 // varies with state, so never trade on a bare estimate again.
 const GAS_APPROVE = 300000n;
 const GAS_SWAP = 600000n;
+const GAS_ADDLIQ = 800000n;
+// Adaptive-quota constants (see header). Percentages are integers.
+const ADAPT_TARGET_SEED_PCT = 65n;   // target seed = 65% of quota25
+const ADAPT_TRIGGER_PCT = 85n;       // top up only if seed < 85% of target
+const ADAPT_MIN_ADD_PCT = 5n;        // ...and add >= 5% of current reserve
+const ADAPT_AGM_USE_PCT = 90n;       // commit at most 90% of AGM inventory
+const ADAPT_COOLDOWN_MS = 6 * 3600 * 1000;
 
 // Chain RPC map + defaults. Registry values (fuelFloor, addresses, quota)
 // override defaults; defaults only cover chains not yet in the registry.
@@ -72,6 +99,8 @@ const ROUTER_ABI = [
   "function swapExactETHForTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable returns (uint256[] amounts)",
   "function swapExactTokensForETH(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline) returns (uint256[] amounts)",
   "function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline) returns (uint256[] amounts)",
+  "function addLiquidity(address tokenA, address tokenB, uint256 amountADesired, uint256 amountBDesired, uint256 amountAMin, uint256 amountBMin, address to, uint256 deadline) returns (uint256 amountA, uint256 amountB, uint256 liquidity)",
+  "function addLiquidityETH(address token, uint256 amountTokenDesired, uint256 amountTokenMin, uint256 amountETHMin, address to, uint256 deadline) payable returns (uint256 amountToken, uint256 amountETH, uint256 liquidity)",
 ];
 const ERC20_ABI = [
   "function balanceOf(address) view returns (uint256)",
@@ -132,7 +161,11 @@ function atomicWriteJson(file, obj) {
 
 function heartbeat(status, chain, round) {
   try {
-    atomicWriteJson(HEARTBEAT_FILE, { pid: process.pid, updatedAt: nowIso(), status, chain: chain || null, round: round ?? null });
+    const hb = { pid: process.pid, updatedAt: nowIso(), status, chain: chain || null, round: round ?? null };
+    atomicWriteJson(HEARTBEAT_FILE, hb);
+    // Parallel mode: one process per chain, so also write a per-chain
+    // heartbeat that sibling processes cannot overwrite.
+    if (chain) atomicWriteJson(path.join(HIDDEN, "agm-sniper-heartbeat-" + chain + ".json"), hb);
   } catch (e) { console.error("heartbeat write failed:", e.message); }
 }
 
@@ -149,14 +182,42 @@ function chainState(state, key) {
     state.chains[key] = {
       rounds: 0, volumeNative: "0", volumeBuyNative: "0", volumeSellNative: "0",
       volumeAgm: "0", floatNative: "0", lastTx: null, lastRoundAt: null,
+      lastAdaptAt: null, adaptTopUps: 0, adaptVolumeNative: "0",
       status: "new", lock: null, errors: [],
     };
   }
   return state.chains[key];
 }
+// Chains this process owns (set in main). Parallel mode runs one process
+// per chain; saveState merges only owned chains into the shared state file
+// under a mkdir lock so sibling processes never clobber each other.
+const OWNED_CHAINS = new Set();
 function saveState(state) {
   state.updatedAt = nowIso();
-  atomicWriteJson(STATE_FILE, state);
+  if (OWNED_CHAINS.size === 0) { atomicWriteJson(STATE_FILE, state); return; }
+  const lockDir = path.join(HIDDEN, "agm-state.lockdir");
+  let locked = false;
+  for (let i = 0; i < 200 && !locked; i++) {
+    try { fs.mkdirSync(lockDir); locked = true; }
+    catch {
+      // Break a stale lock (>10s: holder died mid-save).
+      try {
+        const age = Date.now() - fs.statSync(lockDir).mtimeMs;
+        if (age > 10000) fs.rmdirSync(lockDir);
+      } catch { /* raced */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try {
+    const disk = loadState();
+    for (const k of OWNED_CHAINS) if (state.chains[k]) disk.chains[k] = state.chains[k];
+    disk.updatedAt = state.updatedAt;
+    atomicWriteJson(STATE_FILE, disk);
+    // Keep our in-memory copy of sibling chains fresh for reporting.
+    for (const k of Object.keys(disk.chains)) if (!OWNED_CHAINS.has(k)) state.chains[k] = disk.chains[k];
+  } finally {
+    if (locked) { try { fs.rmdirSync(lockDir); } catch { /* gone */ } }
+  }
 }
 function recordError(cs, message) {
   cs.errors.push({ at: nowIso(), message: String(message).slice(0, 500) });
@@ -288,41 +349,42 @@ async function runChain(key, args, state) {
     return;
   }
 
-  const provider = new ethers.JsonRpcProvider(cfg.rpc);
-  const net = await rpcRead(key + " network", () => provider.getNetwork());
-  if (Number(net.chainId) !== cfg.id) throw new Error(key + " chainId mismatch: rpc=" + net.chainId + " expected=" + cfg.id);
+  // staticNetwork: chainId is known from CHAINS; skipping network detection
+  // removes one RPC round-trip per pass (7 parallel loops through the VM
+  // proxy were timing out on getNetwork, 2026-12-18).
+  const provider = new ethers.JsonRpcProvider(cfg.rpc, cfg.id, { staticNetwork: true });
 
   const router = new ethers.Contract(c.dexRouter, ROUTER_ABI, provider);
   const pair = new ethers.Contract(c.pair, PAIR_ABI, provider);
   const agm = new ethers.Contract(c.agm, ERC20_ABI, provider);
   const quoteToken = cfg.tokenQuote ? new ethers.Contract(wrapped, ERC20_ABI, provider) : null;
 
-  const [token0, token1, routerWrapped] = await Promise.all([
-    rpcRead(key + " token0", () => pair.token0()),
-    rpcRead(key + " token1", () => pair.token1()),
-    rpcRead(key + " router.WETH", () => router.WETH()),
-  ]);
-  const pairTokens = [lc(token0), lc(token1)].sort().join(",");
-  const expectTokens = [lc(c.agm), lc(wrapped)].sort().join(",");
-  if (pairTokens !== expectTokens) throw new Error(key + " pair tokens " + pairTokens + " != agm/wrapped " + expectTokens);
-  if (lc(routerWrapped) !== lc(wrapped))
-    throw new Error(key + " router WETH() " + routerWrapped + " != wrappedNative " + wrapped);
-  const nativeIsToken0 = lc(token0) === lc(wrapped);
-
-  const fuelFloorNative = ethers.parseEther(String(c.fuelFloor ?? cfg.fuelFloor));
-  // Float cap = quota25 - lpSeed. Registry stores both in human native units
-  // (Arc: human USDC). Convert via 18-dec then scale down to quote decimals,
-  // so Arc quota strings with >6 decimals never break parseUnits(…,6).
-  let floatCap = null;
-  if (c.quota25 != null && c.lpSeed != null) {
-    const capNative18 = ethers.parseEther(String(c.quota25)) - ethers.parseEther(String(c.lpSeed));
-    floatCap = cfg.tokenQuote ? capNative18 / 10n ** 12n : capNative18;
+  // Registry carries token0 from deploy; trust it to save 3 RPC calls per
+  // pass (7 parallel loops through the VM proxy saturate on call bursts,
+  // 2026-12-18). Fetch + validate only when registry lacks token0.
+  let nativeIsToken0;
+  if (c.token0) {
+    nativeIsToken0 = lc(c.token0) === lc(wrapped);
+    if (!nativeIsToken0 && lc(c.token0) !== lc(c.agm))
+      throw new Error(key + " registry token0 " + c.token0 + " is neither agm nor wrappedNative");
+  } else {
+    const token0 = await rpcRead(key + " token0", () => pair.token0());
+    const routerWrapped = await rpcRead(key + " router.WETH", () => router.WETH());
+    if (lc(routerWrapped) !== lc(wrapped))
+      throw new Error(key + " router WETH() " + routerWrapped + " != wrappedNative " + wrapped);
+    nativeIsToken0 = lc(token0) === lc(wrapped);
   }
 
+  const fuelFloorNative = ethers.parseEther(String(c.fuelFloor ?? cfg.fuelFloor));
+  // Fuel floor in quote units (Arc quote is 6-dec USDC; floor is human USDC).
+  const fuelFloorQ = cfg.tokenQuote ? fuelFloorNative / 10n ** 12n : fuelFloorNative;
+  // Quota/float cap are LIVE (adaptive, see header): computed per round from
+  // wallet + pool reserve. Registry quota25/lpSeed are deploy-time history.
   console.log(key, "pair", c.pair, "router", c.dexRouter, "agm", c.agm,
     "| fuelFloor", ethers.formatEther(fuelFloorNative), cfg.native,
-    "| floatCap", floatCap === null ? "unknown (no quota25/lpSeed)" : fmtQ(floatCap) + " " + cfg.native,
-    "| floatUsed", fmtQ(BigInt(cs.floatNative)), "| roundsDone", cs.rounds);
+    "| adaptive quota25=25%(wallet+seed) targetSeed=65%quota",
+    "| floatUsed", fmtQ(BigInt(cs.floatNative)), "| roundsDone", cs.rounds,
+    "| adaptTopUps", cs.adaptTopUps || 0);
 
   let signer = null, routerW = null, agmW = null, quoteW = null;
   if (!args.dry) {
@@ -337,14 +399,15 @@ async function runChain(key, args, state) {
     checkKill();
     heartbeat(args.dry ? "dry" : "running", key, round);
 
-    const [balNative, reserves, feeData, agmBal] = await Promise.all([
-      rpcRead(key + " balance", () => provider.getBalance(BURNER)),
-      rpcRead(key + " reserves", () => pair.getReserves()),
-      rpcRead(key + " feeData", () => provider.getFeeData()),
-      rpcRead(key + " agmBalance", () => agm.balanceOf(BURNER)),
-    ]);
-    const nativeReserve = nativeIsToken0 ? reserves[0] : reserves[1];
-    const agmReserve = nativeIsToken0 ? reserves[1] : reserves[0];
+    // Sequential reads: parallel bursts time out through the VM proxy when
+    // all 7 chain loops run at once; sequential single calls get through.
+    let balNative = await rpcRead(key + " balance", () => provider.getBalance(BURNER));
+    let reserves = await rpcRead(key + " reserves", () => pair.getReserves());
+    const feeData = await rpcRead(key + " feeData", () => provider.getFeeData());
+    let agmBal = await rpcRead(key + " agmBalance", () => agm.balanceOf(BURNER));
+    let quoteBal = cfg.tokenQuote ? await rpcRead(key + " quoteBalance", () => quoteToken.balanceOf(BURNER)) : 0n;
+    let nativeReserve = nativeIsToken0 ? reserves[0] : reserves[1];
+    let agmReserve = nativeIsToken0 ? reserves[1] : reserves[0];
     const gasPrice = feeData.gasPrice ?? feeData.maxFeePerGas ?? null;
     const gasCap = ethers.parseUnits(String(cfg.gasCapGwei), "gwei");
 
@@ -365,10 +428,94 @@ async function runChain(key, args, state) {
       cs.status = "skipped-gas-cap";
       return;
     }
-    if (floatCap === null) {
-      console.log(key, "PAUSED: registry has no quota25/lpSeed, float cap unknown — refusing to trade blind");
-      cs.status = "paused-no-quota";
-      return;
+    // ---- ADAPTIVE QUOTA (live) ----
+    // Repair impossible negative float (external inbound, e.g. a faucet drip
+    // landing during a sell-proceeds poll, once inflated sellProceeds).
+    if (BigInt(cs.floatNative) < 0n) {
+      console.log(key, "ADAPT float repair: negative floatNative", fmtQ(BigInt(cs.floatNative)), "-> 0 (external inbound miscount)");
+      cs.floatNative = "0";
+      if (!args.dry) saveState(state);
+    }
+    let walletQ = cfg.tokenQuote ? quoteBal : balNative;
+    let quota25 = (walletQ + nativeReserve) / 4n;
+    let targetSeed = quota25 * ADAPT_TARGET_SEED_PCT / 100n;
+    let floatCap = quota25 - nativeReserve;
+    if (round === 1) {
+      console.log(key, "ADAPT quota25", fmtQ(quota25), cfg.native,
+        "| seed(reserve)", fmtQ(nativeReserve), "| targetSeed", fmtQ(targetSeed),
+        "| floatCap", fmtQ(floatCap), "| floatUsed", fmtQ(BigInt(cs.floatNative)),
+        "| tradeSize", fmtQ(nativeReserve / 2000n));
+      const cooldownLeft = cs.lastAdaptAt ? ADAPT_COOLDOWN_MS - (Date.now() - Date.parse(cs.lastAdaptAt)) : 0;
+      if (nativeReserve * 100n < targetSeed * ADAPT_TRIGGER_PCT && cooldownLeft <= 0 && agmReserve > 0n) {
+        const floatUsedNow = BigInt(cs.floatNative);
+        const agmBudget = agmBal * ADAPT_AGM_USE_PCT / 100n;
+        const agmLimitedAdd = agmBudget * nativeReserve / agmReserve;
+        const spendable = walletQ > fuelFloorQ ? (walletQ - fuelFloorQ) * 95n / 100n : 0n;
+        let add = targetSeed - nativeReserve;
+        const quotaRoom = quota25 - nativeReserve - floatUsedNow;
+        if (add > quotaRoom) add = quotaRoom;
+        if (add > spendable) add = spendable;
+        if (add > agmLimitedAdd) add = agmLimitedAdd;
+        if (add > 0n && add * 100n >= nativeReserve * ADAPT_MIN_ADD_PCT) {
+          const agmNeeded = add * agmReserve / nativeReserve;
+          console.log(key, "ADAPT top-up planned: add", fmtQ(add), cfg.native, "+", ethers.formatEther(agmNeeded),
+            "AGM | seed", fmtQ(nativeReserve), "->", fmtQ(nativeReserve + add),
+            "| tradeSize", fmtQ(nativeReserve / 2000n), "->", fmtQ((nativeReserve + add) / 2000n),
+            args.dry ? "(DRY, not sent)" : "");
+          if (!args.dry) {
+            try {
+              const dl = Math.floor(Date.now() / 1000) + 600;
+              const agmAllow = await rpcRead(key + " adaptAgmAllowance", () => agm.allowance(BURNER, c.dexRouter));
+              if (agmAllow < agmNeeded) {
+                const rc = await sendTx(provider, key + " adaptAgmApprove", (n) => agmW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
+                cs.lastTx = rc.hash; saveState(state);
+              }
+              let rc;
+              if (cfg.tokenQuote) {
+                const qAllow = await rpcRead(key + " adaptQuoteAllowance", () => quoteToken.allowance(BURNER, c.dexRouter));
+                if (qAllow < add) {
+                  const arc2 = await sendTx(provider, key + " adaptQuoteApprove", (n) => quoteW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
+                  cs.lastTx = arc2.hash; saveState(state);
+                }
+                rc = await sendTx(provider, key + " adaptAddLiquidity", (n) => routerW.addLiquidity(c.agm, wrapped, agmNeeded, add, agmNeeded * 95n / 100n, add * 95n / 100n, BURNER, dl, { nonce: n, gasLimit: GAS_ADDLIQ }));
+              } else {
+                rc = await sendTx(provider, key + " adaptAddLiquidityETH", (n) => routerW.addLiquidityETH(c.agm, agmNeeded, agmNeeded * 95n / 100n, add * 95n / 100n, BURNER, dl, { nonce: n, value: add, gasLimit: GAS_ADDLIQ }));
+              }
+              cs.lastTx = rc.hash;
+              cs.lastAdaptAt = nowIso();
+              cs.adaptTopUps = (cs.adaptTopUps || 0) + 1;
+              cs.adaptVolumeNative = (BigInt(cs.adaptVolumeNative || "0") + add).toString();
+              saveState(state);
+              console.log(key, "ADAPT top-up done tx", rc.hash, "| seed now ~", fmtQ(nativeReserve + add), cfg.native);
+              // Refresh balances/reserves so this pass trades at the new size.
+              balNative = await rpcRead(key + " balanceAfterAdapt", () => provider.getBalance(BURNER));
+              reserves = await rpcRead(key + " reservesAfterAdapt", () => pair.getReserves());
+              agmBal = await rpcRead(key + " agmBalanceAfterAdapt", () => agm.balanceOf(BURNER));
+              quoteBal = cfg.tokenQuote ? await rpcRead(key + " quoteBalanceAfterAdapt", () => quoteToken.balanceOf(BURNER)) : 0n;
+              nativeReserve = nativeIsToken0 ? reserves[0] : reserves[1];
+              agmReserve = nativeIsToken0 ? reserves[1] : reserves[0];
+              walletQ = cfg.tokenQuote ? quoteBal : balNative;
+              quota25 = (walletQ + nativeReserve) / 4n;
+              targetSeed = quota25 * ADAPT_TARGET_SEED_PCT / 100n;
+              floatCap = quota25 - nativeReserve;
+              console.log(key, "ADAPT refreshed: seed(reserve)", fmtQ(nativeReserve), "| quota25", fmtQ(quota25),
+                "| floatCap", fmtQ(floatCap), "| tradeSize", fmtQ(nativeReserve / 2000n), cfg.native);
+            } catch (e) {
+              if (e instanceof KillSwitch || e instanceof RateLimited) throw e;
+              // Cooldown on failure too: never retry-loop a reverting top-up.
+              cs.lastAdaptAt = nowIso();
+              recordError(cs, "adapt top-up failed: " + (e.shortMessage || e.message || e));
+              saveState(state);
+              console.error(key, "ADAPT top-up failed (cooldown set, trading continues):", e.shortMessage || e.message || e);
+            }
+          }
+        } else {
+          console.log(key, "ADAPT no top-up: computed add", fmtQ(add > 0n ? add : 0n), cfg.native,
+            "below", ADAPT_MIN_ADD_PCT.toString() + "% of reserve or no quota/spendable/AGM room");
+        }
+      } else if (round === 1 && nativeReserve * 100n < targetSeed * ADAPT_TRIGGER_PCT && cooldownLeft > 0) {
+        console.log(key, "ADAPT seed below target but cooldown", Math.ceil(cooldownLeft / 60000), "min left — no top-up");
+      }
     }
 
     // Trade size: 0.05% of pool native reserve, capped by remaining float
@@ -383,7 +530,6 @@ async function runChain(key, args, state) {
     }
     if (trade > floatRemaining) trade = floatRemaining;
     if (cfg.tokenQuote) {
-      const quoteBal = await rpcRead(key + " quoteBalance", () => quoteToken.balanceOf(BURNER));
       console.log("  quote (USDC token) balance", fmtQ(quoteBal));
       if (trade > quoteBal) trade = quoteBal;
     } else {
@@ -414,7 +560,7 @@ async function runChain(key, args, state) {
     if (cfg.tokenQuote) {
       const allowance = await rpcRead(key + " quoteAllowance", () => quoteToken.allowance(BURNER, c.dexRouter));
       if (allowance < trade) {
-        const rc = await sendTx(provider, key + " quoteApprove", (n) => quoteW.approve(c.dexRouter, trade, { nonce: n, gasLimit: GAS_APPROVE }));
+        const rc = await sendTx(provider, key + " quoteApprove", (n) => quoteW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
         cs.lastTx = rc.hash; saveState(state);
       }
     }
@@ -423,8 +569,12 @@ async function runChain(key, args, state) {
       ? await sendTx(provider, key + " buy", (n) => routerW.swapExactTokensForTokens(trade, buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n, gasLimit: GAS_SWAP }))
       : await sendTx(provider, key + " buy", (n) => routerW.swapExactETHForTokens(buyMinOut, [wrapped, c.agm], BURNER, deadline, { nonce: n, value: trade, gasLimit: GAS_SWAP }));
     cs.lastTx = buyRc.hash;
-    const bought = await pollDelta(key + " agmAfterBuy", () => agm.balanceOf(BURNER), agmBefore);
+    let bought = await pollDelta(key + " agmAfterBuy", () => agm.balanceOf(BURNER), agmBefore);
     if (bought <= 0n) throw new Error(key + " buy " + buyRc.hash + " received 0 AGM");
+    if (bought > quotedAgm * 105n / 100n) {
+      console.log("  bought delta", ethers.formatEther(bought), "AGM exceeds quote+5% (external inbound?) — capping at quote", ethers.formatEther(quotedAgm));
+      bought = quotedAgm;
+    }
     // Checkpoint float immediately after buy, so a crash before the sell
     // still counts the spent native against the quota float.
     cs.floatNative = (BigInt(cs.floatNative) + trade).toString();
@@ -439,7 +589,7 @@ async function runChain(key, args, state) {
     const sellMinOut = sellQuote2[1] * 90n / 100n;
     const agmAllowance = await rpcRead(key + " agmAllowance", () => agm.allowance(BURNER, c.dexRouter));
     if (agmAllowance < sellAmt) {
-      const rc = await sendTx(provider, key + " agmApprove", (n) => agmW.approve(c.dexRouter, sellAmt, { nonce: n, gasLimit: GAS_APPROVE }));
+      const rc = await sendTx(provider, key + " agmApprove", (n) => agmW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
       cs.lastTx = rc.hash; saveState(state);
     }
     let sellProceeds;
@@ -457,6 +607,10 @@ async function runChain(key, args, state) {
       sellProceeds = await pollDelta(key + " balAfterSell", () => provider.getBalance(BURNER), balBefore, gasCost);
     }
     if (sellProceeds < 0n) sellProceeds = 0n;
+    if (sellProceeds > sellQuote2[1] * 105n / 100n) {
+      console.log("  sell proceeds delta", fmtQ(sellProceeds), cfg.native, "exceeds quote+5% (external inbound?) — capping at quote", fmtQ(sellQuote2[1]));
+      sellProceeds = sellQuote2[1];
+    }
     cs.floatNative = (BigInt(cs.floatNative) - sellProceeds).toString();
     cs.volumeSellNative = (BigInt(cs.volumeSellNative) + sellProceeds).toString();
     cs.volumeNative = (BigInt(cs.volumeNative) + sellProceeds).toString();
@@ -482,6 +636,7 @@ async function main() {
   }
   checkKill();
   const keys = args.chain === "all" ? Object.keys(CHAINS) : [args.chain];
+  for (const k of keys) OWNED_CHAINS.add(k);
   const state = loadState();
   console.log("agm-sniper", nowIso(), "chains:", keys.join(","), "rounds/chain:", args.rounds, args.dry ? "DRY (quote-only)" : "LIVE");
   heartbeat(args.dry ? "dry" : "starting", null, null);
