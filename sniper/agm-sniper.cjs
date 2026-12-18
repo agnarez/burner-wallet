@@ -620,6 +620,12 @@ async function runChain(key, args, state) {
       }
       const totalRounds = args.rounds - round + 1;
       let sentRounds = 0, sendError = null;
+      // Pre-sign all rounds locally (simulation above), then broadcast in
+      // concurrent batches: send latency through the proxy, not block time,
+      // is the bottleneck. Nonces are preassigned in order; a failed
+      // broadcast stops the pass and pending receipts still drain.
+      const iface = router.interface;
+      const signed = [];
       for (let i = 0; i < totalRounds; i++) {
         checkKill();
         if (projFloat + trade > floatCap) {
@@ -630,49 +636,52 @@ async function runChain(key, args, state) {
         const sellAmtSim = boughtSim * 90n / 100n;
         const proceedsSim = amountOut(sellAmtSim, simAgm - boughtSim, simNative + trade);
         const dl = Math.floor(Date.now() / 1000) + 1800;
-        // txpool-full = tx NOT accepted, safe to retry same nonce after
-        // draining a receipt. Any other error aborts the pass (no resend).
-        const sendPipe = async (makeTx) => {
-          for (let attempt = 1; ; attempt++) {
-            try { const tx = await makeTx(nonce); nonce++; return tx; }
-            catch (e) {
-              if (/txpool is full/i.test(e.message || "") && attempt < 8) {
-                if (pending.length) await verifyOldest(); else await sleep(2000);
-                continue;
-              }
-              throw e;
-            }
-          }
-        };
-        try {
-          const buyTx = await sendPipe((n) => cfg.tokenQuote
-            ? routerW.swapExactTokensForTokens(trade, boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides })
-            : routerW.swapExactETHForTokens(boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: n, value: trade, gasLimit: GAS_SWAP, ...feeOverrides }));
-          pending.push({ kind: "buy", round: i, hash: buyTx.hash, trade });
-          lastHash = buyTx.hash;
-          const sellTx = await sendPipe((n) => cfg.tokenQuote
-            ? routerW.swapExactTokensForTokens(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides })
-            : routerW.swapExactTokensForETH(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides }));
-          pending.push({ kind: "sell", round: i, hash: sellTx.hash, trade, proceeds: proceedsSim, bought: boughtSim, sellAmt: sellAmtSim });
-          lastHash = sellTx.hash;
-        } catch (e) {
-          if (is429(e)) { sendError = new RateLimited(key + ": RPC 429 in pipeline, stopping chain run"); }
-          else if (/nonce/i.test(e.shortMessage || e.message || "")) {
-            // Resync nonce from chain and stop this pass; next pass resumes
-            // clean. Never resend a possibly-mined nonce blindly.
-            sendError = new Error(key + " pipeline nonce error, resync next pass: " + (e.shortMessage || e.message));
-            recordError(cs, sendError.message);
-          } else {
-            sendError = e; recordError(cs, "pipeline send failed: " + (e.shortMessage || e.message || e));
-          }
-          console.error(key, "pipeline send error after", sentRounds, "rounds:", sendError.message);
-          break;
-        }
-        // Advance simulation only after both sends broadcast.
+        const buyData = cfg.tokenQuote
+          ? iface.encodeFunctionData("swapExactTokensForTokens", [trade, boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl])
+          : iface.encodeFunctionData("swapExactETHForTokens", [boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl]);
+        const sellData = cfg.tokenQuote
+          ? iface.encodeFunctionData("swapExactTokensForTokens", [sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl])
+          : iface.encodeFunctionData("swapExactTokensForETH", [sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl]);
+        const base = { to: c.dexRouter, gasLimit: GAS_SWAP, chainId: cfg.id, ...feeOverrides };
+        signed.push({ kind: "buy", round: i, trade,
+          raw: await signer.signTransaction({ ...base, data: buyData, value: cfg.tokenQuote ? 0n : trade, nonce: nonce++ }) });
+        signed.push({ kind: "sell", round: i, trade, proceeds: proceedsSim, bought: boughtSim, sellAmt: sellAmtSim,
+          raw: await signer.signTransaction({ ...base, data: sellData, value: 0n, nonce: nonce++ }) });
         simNative = simNative + trade - proceedsSim;
         simAgm = simAgm - boughtSim + sellAmtSim;
         projFloat += trade - proceedsSim;
         sentRounds++;
+      }
+      const BROADCAST_BATCH = 10;
+      let broadcastFailed = false;
+      for (let b = 0; b < signed.length && !broadcastFailed; b += BROADCAST_BATCH) {
+        checkKill();
+        const batch = signed.slice(b, b + BROADCAST_BATCH);
+        const results = await Promise.allSettled(batch.map(async (e) => {
+          for (let attempt = 1; ; attempt++) {
+            try { return await provider.broadcastTransaction(e.raw); }
+            catch (err) {
+              if (/txpool is full/i.test(err.message || "") && attempt < 10) { await sleep(2000); continue; }
+              if (/already known/i.test(err.message || "")) return { hash: ethers.keccak256(e.raw) };
+              throw err;
+            }
+          }
+        }));
+        for (let j = 0; j < batch.length; j++) {
+          const r = results[j];
+          if (r.status === "fulfilled") {
+            pending.push({ ...batch[j], hash: r.value.hash });
+            lastHash = r.value.hash;
+          } else {
+            broadcastFailed = true;
+            const msg = r.reason.shortMessage || r.reason.message || String(r.reason);
+            sendError = is429(r.reason)
+              ? new RateLimited(key + ": RPC 429 in pipeline broadcast, stopping chain run")
+              : new Error(key + " pipeline broadcast failed (round " + batch[j].round + " " + batch[j].kind + "): " + msg);
+            recordError(cs, sendError.message);
+            console.error(key, "pipeline broadcast error:", sendError.message);
+          }
+        }
         while (pending.length >= (cfg.inflight ?? PIPELINE_INFLIGHT)) await verifyOldest();
       }
       while (pending.length) await verifyOldest();
