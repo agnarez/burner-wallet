@@ -96,7 +96,7 @@ const CHAINS = {
   "arc-testnet":       { id: 5042002,  rpc: "https://arc-testnet-rpc.publicnode.com",      native: "USDC",  fuelFloor: "100",    gasCapGwei: 500, tokenQuote: true, quoteDecimals: 6, wrapped: "0x3600000000000000000000000000000000000000" },
   "robinhood-testnet": { id: 46630,    rpc: "https://rpc.testnet.chain.robinhood.com",     native: "ETH",   fuelFloor: "0.001",  gasCapGwei: 1 },
   "litvm-testnet":     { id: 4441,     rpc: "https://rpc.testnet.liteforge.zeeve.net/",    native: "zkLTC", fuelFloor: "0.2",    gasCapGwei: 1 },
-  "dogeos-testnet":    { id: 6281971,  rpc: "https://rpc.testnet.dogeos.com/",             native: "DOGE",  fuelFloor: "5",      gasCapGwei: 1 },
+  "dogeos-testnet":    { id: 6281971,  rpc: "https://rpc.testnet.dogeos.com/",             native: "DOGE",  fuelFloor: "5",      gasCapGwei: 1, inflight: 8 }, // txpool full >~16 pending (2026-12-18)
   "giwa-sepolia":      { id: 91342,    rpc: "https://sepolia-rpc.giwa.io",                 native: "ETH",   fuelFloor: "0.005",  gasCapGwei: 50 },
 };
 
@@ -630,15 +630,29 @@ async function runChain(key, args, state) {
         const sellAmtSim = boughtSim * 90n / 100n;
         const proceedsSim = amountOut(sellAmtSim, simAgm - boughtSim, simNative + trade);
         const dl = Math.floor(Date.now() / 1000) + 1800;
+        // txpool-full = tx NOT accepted, safe to retry same nonce after
+        // draining a receipt. Any other error aborts the pass (no resend).
+        const sendPipe = async (makeTx) => {
+          for (let attempt = 1; ; attempt++) {
+            try { const tx = await makeTx(nonce); nonce++; return tx; }
+            catch (e) {
+              if (/txpool is full/i.test(e.message || "") && attempt < 8) {
+                if (pending.length) await verifyOldest(); else await sleep(2000);
+                continue;
+              }
+              throw e;
+            }
+          }
+        };
         try {
-          const buyTx = cfg.tokenQuote
-            ? await routerW.swapExactTokensForTokens(trade, boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides })
-            : await routerW.swapExactETHForTokens(boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: nonce++, value: trade, gasLimit: GAS_SWAP, ...feeOverrides });
+          const buyTx = await sendPipe((n) => cfg.tokenQuote
+            ? routerW.swapExactTokensForTokens(trade, boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides })
+            : routerW.swapExactETHForTokens(boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: n, value: trade, gasLimit: GAS_SWAP, ...feeOverrides }));
           pending.push({ kind: "buy", round: i, hash: buyTx.hash, trade });
           lastHash = buyTx.hash;
-          const sellTx = cfg.tokenQuote
-            ? await routerW.swapExactTokensForTokens(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides })
-            : await routerW.swapExactTokensForETH(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides });
+          const sellTx = await sendPipe((n) => cfg.tokenQuote
+            ? routerW.swapExactTokensForTokens(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides })
+            : routerW.swapExactTokensForETH(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: n, gasLimit: GAS_SWAP, ...feeOverrides }));
           pending.push({ kind: "sell", round: i, hash: sellTx.hash, trade, proceeds: proceedsSim, bought: boughtSim, sellAmt: sellAmtSim });
           lastHash = sellTx.hash;
         } catch (e) {
@@ -659,7 +673,7 @@ async function runChain(key, args, state) {
         simAgm = simAgm - boughtSim + sellAmtSim;
         projFloat += trade - proceedsSim;
         sentRounds++;
-        while (pending.length >= PIPELINE_INFLIGHT) await verifyOldest();
+        while (pending.length >= (cfg.inflight ?? PIPELINE_INFLIGHT)) await verifyOldest();
       }
       while (pending.length) await verifyOldest();
       cs.floatNative = (floatUsed + floatDelta).toString();
