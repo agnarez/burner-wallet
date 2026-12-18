@@ -77,6 +77,13 @@ const ADAPT_TRIGGER_PCT = 85n;       // top up only if seed < 85% of target
 const ADAPT_MIN_ADD_PCT = 5n;        // ...and add >= 5% of current reserve
 const ADAPT_AGM_USE_PCT = 90n;       // commit at most 90% of AGM inventory
 const ADAPT_COOLDOWN_MS = 6 * 3600 * 1000;
+// Volume upgrade 2026-12-18 (agnarez: "minimum costs but bigger transactions
+// volumes - no self transfer and only EOA"): pipelined nonce-ordered sends
+// with async receipt verification, and trade size cut 5x (0.05% -> 0.01% of
+// pool native reserve) so net float spend per round drops ~5x and each
+// faucet claim buys ~5x more rounds. Quota 25% and 65/35 split UNCHANGED.
+const TRADE_DIVISOR = 10000n;      // trade = nativeReserve / 10000 (0.01%)
+const PIPELINE_INFLIGHT = 20;      // max unconfirmed txs per chain
 
 // Chain RPC map + defaults. Registry values (fuelFloor, addresses, quota)
 // override defaults; defaults only cover chains not yet in the registry.
@@ -444,7 +451,7 @@ async function runChain(key, args, state) {
       console.log(key, "ADAPT quota25", fmtQ(quota25), cfg.native,
         "| seed(reserve)", fmtQ(nativeReserve), "| targetSeed", fmtQ(targetSeed),
         "| floatCap", fmtQ(floatCap), "| floatUsed", fmtQ(BigInt(cs.floatNative)),
-        "| tradeSize", fmtQ(nativeReserve / 2000n));
+        "| tradeSize", fmtQ(nativeReserve / TRADE_DIVISOR));
       const cooldownLeft = cs.lastAdaptAt ? ADAPT_COOLDOWN_MS - (Date.now() - Date.parse(cs.lastAdaptAt)) : 0;
       if (nativeReserve * 100n < targetSeed * ADAPT_TRIGGER_PCT && cooldownLeft <= 0 && agmReserve > 0n) {
         const floatUsedNow = BigInt(cs.floatNative);
@@ -460,7 +467,7 @@ async function runChain(key, args, state) {
           const agmNeeded = add * agmReserve / nativeReserve;
           console.log(key, "ADAPT top-up planned: add", fmtQ(add), cfg.native, "+", ethers.formatEther(agmNeeded),
             "AGM | seed", fmtQ(nativeReserve), "->", fmtQ(nativeReserve + add),
-            "| tradeSize", fmtQ(nativeReserve / 2000n), "->", fmtQ((nativeReserve + add) / 2000n),
+            "| tradeSize", fmtQ(nativeReserve / TRADE_DIVISOR), "->", fmtQ((nativeReserve + add) / TRADE_DIVISOR),
             args.dry ? "(DRY, not sent)" : "");
           if (!args.dry) {
             try {
@@ -499,7 +506,7 @@ async function runChain(key, args, state) {
               targetSeed = quota25 * ADAPT_TARGET_SEED_PCT / 100n;
               floatCap = quota25 - nativeReserve;
               console.log(key, "ADAPT refreshed: seed(reserve)", fmtQ(nativeReserve), "| quota25", fmtQ(quota25),
-                "| floatCap", fmtQ(floatCap), "| tradeSize", fmtQ(nativeReserve / 2000n), cfg.native);
+                "| floatCap", fmtQ(floatCap), "| tradeSize", fmtQ(nativeReserve / TRADE_DIVISOR), cfg.native);
             } catch (e) {
               if (e instanceof KillSwitch || e instanceof RateLimited) throw e;
               // Cooldown on failure too: never retry-loop a reverting top-up.
@@ -518,9 +525,9 @@ async function runChain(key, args, state) {
       }
     }
 
-    // Trade size: 0.05% of pool native reserve, capped by remaining float
+    // Trade size: 0.01% of pool native reserve, capped by remaining float
     // allowance and by spendable balance (never spend into the fuel floor).
-    let trade = nativeReserve / 2000n; // 0.05%
+    let trade = nativeReserve / TRADE_DIVISOR; // 0.01%
     const floatUsed = BigInt(cs.floatNative);
     const floatRemaining = floatCap - floatUsed;
     if (floatRemaining <= 0n) {
@@ -554,6 +561,123 @@ async function runChain(key, args, state) {
       console.log(key, "DRY quote-only round", round, "ok — no tx sent");
       cs.status = "dry-ok";
       continue; // dry still walks --rounds quotes (reserves unchanged)
+    }
+
+
+    // ---- PIPELINED ROUNDS (volume upgrade 2026-12-18) ----
+    // Buy/sell swaps only, single burner EOA, no self-transfers. Rounds are
+    // simulated locally against pool reserves (V2 constant-product, 0.3%
+    // fee) so sends need no per-round quote/balance RPCs; txs are sent
+    // nonce-ordered without blocking on receipts, bounded in-flight, and
+    // every receipt is verified async before its round is counted.
+    // minOut protection (buy 95%, sell 90% of simulated quote) guards any
+    // simulation drift; sell amount comes from inventory if drift occurs.
+    if (!args.dry) {
+      if (cfg.tokenQuote) {
+        const allowance = await rpcRead(key + " quoteAllowance", () => quoteToken.allowance(BURNER, c.dexRouter));
+        if (allowance < trade * BigInt(args.rounds)) {
+          const rc = await sendTx(provider, key + " quoteApprove", (n) => quoteW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
+          cs.lastTx = rc.hash; saveState(state);
+        }
+      }
+      const agmAllowance0 = await rpcRead(key + " agmAllowance", () => agm.allowance(BURNER, c.dexRouter));
+      if (agmAllowance0 < quotedAgm * BigInt(args.rounds)) {
+        const rc = await sendTx(provider, key + " agmApprove", (n) => agmW.approve(c.dexRouter, ethers.MaxUint256, { nonce: n, gasLimit: GAS_APPROVE }));
+        cs.lastTx = rc.hash; saveState(state);
+      }
+      const feeOverrides = feeData.maxFeePerGas
+        ? { maxFeePerGas: feeData.maxFeePerGas, maxPriorityFeePerGas: feeData.maxPriorityFeePerGas ?? feeData.maxFeePerGas }
+        : { gasPrice };
+      const amountOut = (amtIn, rIn, rOut) => (amtIn * 997n * rOut) / (rIn * 1000n + amtIn * 997n);
+      let simNative = nativeReserve, simAgm = agmReserve;
+      let projFloat = floatUsed;
+      let nonce = await rpcRead(key + " pipelineNonce", () => provider.getTransactionCount(BURNER, "pending"));
+      const pending = [];
+      let verifiedRounds = 0, failedRounds = 0, floatDelta = 0n, volBuy = 0n, volSell = 0n, volAgm = 0n, lastHash = null;
+      const buyOk = new Map();
+      async function verifyOldest() {
+        const e = pending.shift();
+        let receipt = null;
+        try { receipt = await provider.waitForTransaction(e.hash, 1, 180000); } catch { receipt = null; }
+        if (!receipt) {
+          failedRounds++; recordError(cs, "pipeline " + e.kind + " receipt unknown " + e.hash);
+          console.error(key, "pipeline", e.kind, "receipt UNKNOWN", e.hash, "- round not counted");
+          return;
+        }
+        if (receipt.status !== 1) {
+          failedRounds++; recordError(cs, "pipeline " + e.kind + " reverted " + e.hash);
+          console.error(key, "pipeline", e.kind, "REVERTED", e.hash, "gasUsed", receipt.gasUsed.toString());
+          if (e.kind === "sell" && buyOk.get(e.round)) floatDelta += e.trade; // buy landed, sell failed: float spent
+          return;
+        }
+        if (e.kind === "buy") { buyOk.set(e.round, true); return; }
+        // sell verified + buy verified => round counted only now
+        if (buyOk.get(e.round)) {
+          verifiedRounds++;
+          floatDelta += e.trade - e.proceeds;
+          volBuy += e.trade; volSell += e.proceeds; volAgm += e.bought + e.sellAmt;
+        }
+      }
+      const totalRounds = args.rounds - round + 1;
+      let sentRounds = 0, sendError = null;
+      for (let i = 0; i < totalRounds; i++) {
+        checkKill();
+        if (projFloat + trade > floatCap) {
+          console.log(key, "pipeline stop: projected float", fmtQ(projFloat + trade), "> cap", fmtQ(floatCap), cfg.native);
+          break;
+        }
+        const boughtSim = amountOut(trade, simNative, simAgm);
+        const sellAmtSim = boughtSim * 90n / 100n;
+        const proceedsSim = amountOut(sellAmtSim, simAgm - boughtSim, simNative + trade);
+        const dl = Math.floor(Date.now() / 1000) + 1800;
+        try {
+          const buyTx = cfg.tokenQuote
+            ? await routerW.swapExactTokensForTokens(trade, boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides })
+            : await routerW.swapExactETHForTokens(boughtSim * 95n / 100n, [wrapped, c.agm], BURNER, dl, { nonce: nonce++, value: trade, gasLimit: GAS_SWAP, ...feeOverrides });
+          pending.push({ kind: "buy", round: i, hash: buyTx.hash, trade });
+          lastHash = buyTx.hash;
+          const sellTx = cfg.tokenQuote
+            ? await routerW.swapExactTokensForTokens(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides })
+            : await routerW.swapExactTokensForETH(sellAmtSim, proceedsSim * 90n / 100n, [c.agm, wrapped], BURNER, dl, { nonce: nonce++, gasLimit: GAS_SWAP, ...feeOverrides });
+          pending.push({ kind: "sell", round: i, hash: sellTx.hash, trade, proceeds: proceedsSim, bought: boughtSim, sellAmt: sellAmtSim });
+          lastHash = sellTx.hash;
+        } catch (e) {
+          if (is429(e)) { sendError = new RateLimited(key + ": RPC 429 in pipeline, stopping chain run"); }
+          else if (/nonce/i.test(e.shortMessage || e.message || "")) {
+            // Resync nonce from chain and stop this pass; next pass resumes
+            // clean. Never resend a possibly-mined nonce blindly.
+            sendError = new Error(key + " pipeline nonce error, resync next pass: " + (e.shortMessage || e.message));
+            recordError(cs, sendError.message);
+          } else {
+            sendError = e; recordError(cs, "pipeline send failed: " + (e.shortMessage || e.message || e));
+          }
+          console.error(key, "pipeline send error after", sentRounds, "rounds:", sendError.message);
+          break;
+        }
+        // Advance simulation only after both sends broadcast.
+        simNative = simNative + trade - proceedsSim;
+        simAgm = simAgm - boughtSim + sellAmtSim;
+        projFloat += trade - proceedsSim;
+        sentRounds++;
+        while (pending.length >= PIPELINE_INFLIGHT) await verifyOldest();
+      }
+      while (pending.length) await verifyOldest();
+      cs.floatNative = (floatUsed + floatDelta).toString();
+      cs.volumeBuyNative = (BigInt(cs.volumeBuyNative) + volBuy).toString();
+      cs.volumeSellNative = (BigInt(cs.volumeSellNative) + volSell).toString();
+      cs.volumeNative = (BigInt(cs.volumeNative) + volBuy + volSell).toString();
+      cs.volumeAgm = (BigInt(cs.volumeAgm) + volAgm).toString();
+      cs.rounds += verifiedRounds;
+      if (verifiedRounds > 0) cs.lastRoundAt = nowIso();
+      if (lastHash) cs.lastTx = lastHash;
+      cs.status = failedRounds > 0 ? "error" : (projFloat + trade > floatCap ? "paused-float-cap" : "idle-rounds-complete");
+      saveState(state);
+      console.log(key, "pipeline done: sent", sentRounds, "rounds, verified", verifiedRounds,
+        "failed", failedRounds, "| net float now", fmtQ(BigInt(cs.floatNative)), "/", fmtQ(floatCap),
+        "| total rounds", cs.rounds, "| volume", fmtQ(BigInt(cs.volumeNative)), cfg.native,
+        "| lastTx", lastHash);
+      if (sendError instanceof RateLimited) throw sendError;
+      return;
     }
 
     // ---- BUY ----

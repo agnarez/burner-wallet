@@ -19,7 +19,7 @@ HIDDEN="$HOME/workspace/goals/burner-wallet/hidden_files"
 KILL_FILE="$HIDDEN/agm-sniper-KILL"
 LOG_FILE="$HIDDEN/agm-engine.log"
 LOCK_FILE="$HIDDEN/agm-engine.lock"
-ROUNDS="${AGM_ROUNDS:-5}"
+ROUNDS="${AGM_ROUNDS:-50}"
 SLEEP_SECS="${AGM_SLEEP:-2}"
 CHAINS="sepolia base-sepolia arc-testnet robinhood-testnet litvm-testnet dogeos-testnet giwa-sepolia"
 
